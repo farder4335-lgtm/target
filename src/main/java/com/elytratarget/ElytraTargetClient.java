@@ -44,6 +44,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private double range = 50.0;
 	private double turnSpeed = 30.0;
 	private double smoothness = 8.0;
+	private double passDistance = 5.0;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
 	private Player velocityOwner;
@@ -163,7 +164,13 @@ public class ElytraTargetClient implements ClientModInitializer {
 			point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
 		}
 
-		Vec3 delta = point.subtract(player.getEyePosition(partial));
+		Vec3 eye = player.getEyePosition(partial);
+		Vec3 delta = point.subtract(eye);
+		Vec3 toTarget = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0).subtract(eye);
+		// close to the target or already past it: keep flying straight, never turn back
+		if (toTarget.length() < passDistance || isBehind(player, toTarget) || isBehind(player, delta)) {
+			return;
+		}
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
@@ -178,6 +185,12 @@ public class ElytraTargetClient implements ClientModInitializer {
 		player.setXRot(Mth.clamp(player.getXRot() + pitchStep, -90.0F, 90.0F));
 		player.yRotO += yawStep;
 		player.xRotO += pitchStep;
+	}
+
+	/** Whether the offset points backwards, judging by the horizontal direction of the view. */
+	private static boolean isBehind(LocalPlayer player, Vec3 offset) {
+		double yaw = Math.toRadians(player.getYRot());
+		return -Math.sin(yaw) * offset.x + Math.cos(yaw) * offset.z < 0.0;
 	}
 
 	/** Whether a hit made right now is a critical one. */
@@ -277,6 +290,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			range = Double.parseDouble(properties.getProperty("range", "50.0"));
 			turnSpeed = Double.parseDouble(properties.getProperty("turnSpeed", "30.0"));
 			smoothness = Math.max(1.0, Double.parseDouble(properties.getProperty("smoothness", "8.0")));
+			passDistance = Math.max(0.0, Double.parseDouble(properties.getProperty("passDistance", "5.0")));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
 			save(); // adds settings that are new in this version to the file
@@ -291,6 +305,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("range", String.valueOf(range));
 		properties.setProperty("turnSpeed", String.valueOf(turnSpeed));
 		properties.setProperty("smoothness", String.valueOf(smoothness));
+		properties.setProperty("passDistance", String.valueOf(passDistance));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");
