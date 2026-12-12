@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -12,6 +13,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
@@ -41,6 +43,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private double lead = 3.0;
 	private double range = 50.0;
 	private double turnSpeed = 30.0;
+	private double smoothness = 8.0;
+
+	private Vec3 targetVelocity = Vec3.ZERO;
+	private Player velocityOwner;
+	private long lastFrame;
 
 	private KeyMapping toggleKey;
 	private KeyMapping fireworkKey;
@@ -61,6 +68,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 		leadDownKey = key("lead_down", GLFW.GLFW_KEY_LEFT_BRACKET, category);
 		load();
 		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+		// the camera is turned every frame: turning it once per tick looks like shaking
+		LevelRenderEvents.COLLECT_SUBMITS.register(context -> aim(Minecraft.getInstance()));
 	}
 
 	private static KeyMapping key(String name, int code, KeyMapping.Category category) {
@@ -105,7 +114,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			}
 		}
 		if (target != null) {
-			aim(player, target);
+			trackVelocity(target);
 			attack(mc, player, target);
 		}
 	}
@@ -128,34 +137,69 @@ public class ElytraTargetClient implements ClientModInitializer {
 		return best;
 	}
 
-	/** Turns towards the target, or ahead of it by the lead distance if it is gliding. */
-	private void aim(LocalPlayer player, Player other) {
-		Vec3 point = other.getBoundingBox().getCenter();
-		if (other.isFallFlying()) {
-			Vec3 velocity = new Vec3(other.getX() - other.xo, other.getY() - other.yo, other.getZ() - other.zo);
-			if (velocity.lengthSqr() > 0.01) {
-				point = point.add(velocity.normalize().scale(lead));
-			}
+	/** Averages the target's movement so that network jitter does not move the aim point. */
+	private void trackVelocity(Player other) {
+		Vec3 raw = new Vec3(other.getX() - other.xo, other.getY() - other.yo, other.getZ() - other.zo);
+		targetVelocity = velocityOwner == other ? targetVelocity.scale(0.7).add(raw.scale(0.3)) : raw;
+		velocityOwner = other;
+	}
+
+	/** Smoothly turns towards the target, or ahead of it by the lead distance if it is gliding. */
+	private void aim(Minecraft mc) {
+		long now = System.nanoTime();
+		double seconds = Math.min((now - lastFrame) / 1.0e9, 0.1);
+		lastFrame = now;
+
+		LocalPlayer player = mc.player;
+		Player other = target;
+		if (!enabled || mc.isPaused() || player == null || other == null || other.isRemoved() || !player.isFallFlying()) {
+			return;
 		}
 
-		Vec3 delta = point.subtract(player.getEyePosition());
+		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
+		if (other.isFallFlying() && velocityOwner == other) {
+			// a slow target gets a smaller lead, so the point does not jump around it
+			point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
+		}
+
+		Vec3 delta = point.subtract(player.getEyePosition(partial));
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
-		float max = (float) turnSpeed;
+		float share = (float) (1.0 - Math.exp(-smoothness * seconds));
+		float max = (float) (turnSpeed * 20.0 * seconds);
 
-		player.setYRot(player.getYRot() + Mth.clamp(Mth.wrapDegrees(yaw - player.getYRot()), -max, max));
-		player.setXRot(Mth.clamp(player.getXRot() + Mth.clamp(pitch - player.getXRot(), -max, max), -90.0F, 90.0F));
+		// almost straight above or below the yaw is meaningless and would spin the camera
+		float yawStep = flat < 1.0 ? 0.0F : Mth.clamp(Mth.wrapDegrees(yaw - player.getYRot()) * share, -max, max);
+		float pitchStep = Mth.clamp((pitch - player.getXRot()) * share, -max, max);
+
+		player.setYRot(player.getYRot() + yawStep);
+		player.setXRot(Mth.clamp(player.getXRot() + pitchStep, -90.0F, 90.0F));
+		player.yRotO += yawStep;
+		player.xRotO += pitchStep;
+	}
+
+	/** Whether a hit made right now is a critical one. */
+	private static boolean canCrit(LocalPlayer player) {
+		return !player.onGround() && player.fallDistance > 0 && player.getY() < player.yo
+				&& !player.onClimbable() && !player.isInWater() && !player.isPassenger()
+				&& !player.hasEffect(MobEffects.BLINDNESS);
 	}
 
 	/** Hits once the attack cooldown is full and the target is within reach. */
 	private void attack(Minecraft mc, LocalPlayer player, Player other) {
-		if (player.isUsingItem() || player.getAttackStrengthScale(0.0F) < 1.0F) {
+		if (player.isUsingItem() || player.getAttackStrengthScale(0.0F) < 1.0F || !canCrit(player)) {
 			return;
 		}
 		double reach = player.entityInteractionRange();
 		if (other.getBoundingBox().distanceToSqr(player.getEyePosition()) > reach * reach
 				|| !player.hasLineOfSight(other)) {
+			return;
+		}
+		if (player.isSprinting()) {
+			// a sprinting hit is never critical; hit on the next tick, after the server learns of the stop
+			player.setSprinting(false);
 			return;
 		}
 		mc.gameMode.attack(player, other);
@@ -232,8 +276,10 @@ public class ElytraTargetClient implements ClientModInitializer {
 			lead = Math.max(0.0, Math.min(MAX_LEAD, Double.parseDouble(properties.getProperty("lead", "3.0"))));
 			range = Double.parseDouble(properties.getProperty("range", "50.0"));
 			turnSpeed = Double.parseDouble(properties.getProperty("turnSpeed", "30.0"));
+			smoothness = Math.max(1.0, Double.parseDouble(properties.getProperty("smoothness", "8.0")));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
+			save(); // adds settings that are new in this version to the file
 		} catch (IOException | NumberFormatException e) {
 			System.err.println("[Elytra Target] Bad config: " + e);
 		}
@@ -244,6 +290,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("lead", String.valueOf(lead));
 		properties.setProperty("range", String.valueOf(range));
 		properties.setProperty("turnSpeed", String.valueOf(turnSpeed));
+		properties.setProperty("smoothness", String.valueOf(smoothness));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");
