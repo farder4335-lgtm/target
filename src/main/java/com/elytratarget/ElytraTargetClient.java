@@ -37,6 +37,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 
 	private static final double LEAD_STEP = 0.5;
 	private static final double MAX_LEAD = 15.0;
+	/** How many ticks ahead the overshoot is predicted, because gliding cannot stop at once. */
+	private static final double BRAKE_TICKS = 4.0;
 
 	private final Path configFile = FabricLoader.getInstance().getConfigDir().resolve("elytra_target.properties");
 	private final Set<String> friends = new LinkedHashSet<>();
@@ -44,7 +46,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private double range = 50.0;
 	private double turnSpeed = 30.0;
 	private double smoothness = 8.0;
-	private double passDistance = 5.0;
+	/** Set while the player is about to get further ahead of the target than the lead allows. */
+	private boolean braking;
+	/** Set while flying away from a standing target that is still closer than the lead. */
+	private boolean holding;
+	private float turnSide;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
 	private Player velocityOwner;
@@ -115,7 +121,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			}
 		}
 		if (target != null) {
-			trackVelocity(target);
+			plan(player, target);
 			attack(mc, player, target);
 		}
 	}
@@ -138,11 +144,37 @@ public class ElytraTargetClient implements ClientModInitializer {
 		return best;
 	}
 
-	/** Averages the target's movement so that network jitter does not move the aim point. */
-	private void trackVelocity(Player other) {
+	/** Decides, once per tick, whether to lead the target, turn back to it or keep the course. */
+	private void plan(LocalPlayer player, Player other) {
 		Vec3 raw = new Vec3(other.getX() - other.xo, other.getY() - other.yo, other.getZ() - other.zo);
-		targetVelocity = velocityOwner == other ? targetVelocity.scale(0.7).add(raw.scale(0.3)) : raw;
-		velocityOwner = other;
+		if (velocityOwner == other) {
+			// averaged, so that network jitter does not move the aim point
+			targetVelocity = targetVelocity.scale(0.7).add(raw.scale(0.3));
+		} else {
+			targetVelocity = raw;
+			velocityOwner = other;
+			braking = false;
+		}
+
+		Vec3 own = new Vec3(player.getX() - player.xo, player.getY() - player.yo, player.getZ() - player.zo);
+		Vec3 fromTarget = player.position().subtract(other.position());
+		double limit = Math.max(lead, 1.0);
+		holding = false;
+
+		if (targetVelocity.length() > 0.2) {
+			Vec3 direction = targetVelocity.normalize();
+			double ahead = fromTarget.dot(direction);
+			double predicted = ahead + Math.max(own.subtract(targetVelocity).dot(direction), 0.0) * BRAKE_TICKS;
+			if (predicted > limit) {
+				braking = true;
+			} else if (predicted < limit * 0.5) {
+				braking = false;
+			}
+		} else {
+			braking = false;
+			boolean away = own.dot(fromTarget) > 0.0;
+			holding = away && fromTarget.length() + own.length() * BRAKE_TICKS < limit;
+		}
 	}
 
 	/** Smoothly turns towards the target, or ahead of it by the lead distance if it is gliding. */
@@ -153,24 +185,19 @@ public class ElytraTargetClient implements ClientModInitializer {
 
 		LocalPlayer player = mc.player;
 		Player other = target;
-		if (!enabled || mc.isPaused() || player == null || other == null || other.isRemoved() || !player.isFallFlying()) {
+		if (!enabled || mc.isPaused() || player == null || other == null || other.isRemoved() || !player.isFallFlying()
+				|| velocityOwner != other || holding) {
 			return;
 		}
 
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
 		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
-		if (other.isFallFlying() && velocityOwner == other) {
+		if (other.isFallFlying() && !braking) {
 			// a slow target gets a smaller lead, so the point does not jump around it
 			point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
 		}
 
-		Vec3 eye = player.getEyePosition(partial);
-		Vec3 delta = point.subtract(eye);
-		Vec3 toTarget = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0).subtract(eye);
-		// close to the target or already past it: keep flying straight, never turn back
-		if (toTarget.length() < passDistance || isBehind(player, toTarget) || isBehind(player, delta)) {
-			return;
-		}
+		Vec3 delta = point.subtract(player.getEyePosition(partial));
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
@@ -178,19 +205,20 @@ public class ElytraTargetClient implements ClientModInitializer {
 		float max = (float) (turnSpeed * 20.0 * seconds);
 
 		// almost straight above or below the yaw is meaningless and would spin the camera
-		float yawStep = flat < 1.0 ? 0.0F : Mth.clamp(Mth.wrapDegrees(yaw - player.getYRot()) * share, -max, max);
+		float yawError = Mth.wrapDegrees(yaw - player.getYRot());
+		if (Math.abs(yawError) > 150.0F && turnSide != 0.0F) {
+			// almost straight behind: keep turning to the same side instead of twitching left and right
+			yawError = Math.abs(yawError) * turnSide;
+		} else {
+			turnSide = Math.signum(yawError);
+		}
+		float yawStep = flat < 1.0 ? 0.0F : Mth.clamp(yawError * share, -max, max);
 		float pitchStep = Mth.clamp((pitch - player.getXRot()) * share, -max, max);
 
 		player.setYRot(player.getYRot() + yawStep);
 		player.setXRot(Mth.clamp(player.getXRot() + pitchStep, -90.0F, 90.0F));
 		player.yRotO += yawStep;
 		player.xRotO += pitchStep;
-	}
-
-	/** Whether the offset points backwards, judging by the horizontal direction of the view. */
-	private static boolean isBehind(LocalPlayer player, Vec3 offset) {
-		double yaw = Math.toRadians(player.getYRot());
-		return -Math.sin(yaw) * offset.x + Math.cos(yaw) * offset.z < 0.0;
 	}
 
 	/** Whether a hit made right now is a critical one. */
@@ -290,7 +318,6 @@ public class ElytraTargetClient implements ClientModInitializer {
 			range = Double.parseDouble(properties.getProperty("range", "50.0"));
 			turnSpeed = Double.parseDouble(properties.getProperty("turnSpeed", "30.0"));
 			smoothness = Math.max(1.0, Double.parseDouble(properties.getProperty("smoothness", "8.0")));
-			passDistance = Math.max(0.0, Double.parseDouble(properties.getProperty("passDistance", "5.0")));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
 			save(); // adds settings that are new in this version to the file
@@ -305,7 +332,6 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("range", String.valueOf(range));
 		properties.setProperty("turnSpeed", String.valueOf(turnSpeed));
 		properties.setProperty("smoothness", String.valueOf(smoothness));
-		properties.setProperty("passDistance", String.valueOf(passDistance));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");
