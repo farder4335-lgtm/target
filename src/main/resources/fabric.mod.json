@@ -1,0 +1,18 @@
+{
+	"schemaVersion": 1,
+	"id": "elytra_target",
+	"version": "${version}",
+	"name": "Elytra Target",
+	"description": "Elytra combat helper: aims at the nearest player, adjustable lead, timed hits and a firework keybind. Use only where the server allows it.",
+	"authors": ["farder4335-lgtm"],
+	"environment": "client",
+	"entrypoints": {
+		"client": ["com.elytratarget.ElytraTargetClient"]
+	},
+	"depends": {
+		"fabricloader": ">=${loader_version}",
+		"minecraft": "~${minecraft_version}",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

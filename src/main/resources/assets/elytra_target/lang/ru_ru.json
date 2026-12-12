@@ -1,0 +1,15 @@
+{
+	"key.category.elytra_target.main": "Elytra Target",
+	"key.elytra_target.toggle": "Вкл/выкл таргет",
+	"key.elytra_target.firework": "Пустить фейерверк",
+	"key.elytra_target.friend": "Добавить/убрать друга",
+	"key.elytra_target.lead_up": "Перегон больше",
+	"key.elytra_target.lead_down": "Перегон меньше",
+	"elytra_target.on": "Таргет включён",
+	"elytra_target.off": "Таргет выключен",
+	"elytra_target.target": "Цель: %s",
+	"elytra_target.no_firework": "Нет фейерверков в хотбаре",
+	"elytra_target.friend_added": "%s теперь в друзьях",
+	"elytra_target.friend_removed": "%s убран из друзей",
+	"elytra_target.lead": "Перегон: %s бл."
+}

@@ -1,0 +1,15 @@
+{
+	"key.category.elytra_target.main": "Elytra Target",
+	"key.elytra_target.toggle": "Toggle target",
+	"key.elytra_target.firework": "Use firework",
+	"key.elytra_target.friend": "Add/remove friend",
+	"key.elytra_target.lead_up": "Increase lead",
+	"key.elytra_target.lead_down": "Decrease lead",
+	"elytra_target.on": "Target on",
+	"elytra_target.off": "Target off",
+	"elytra_target.target": "Target: %s",
+	"elytra_target.no_firework": "No fireworks in hotbar",
+	"elytra_target.friend_added": "%s added to friends",
+	"elytra_target.friend_removed": "%s removed from friends",
+	"elytra_target.lead": "Lead: %s blocks"
+}
