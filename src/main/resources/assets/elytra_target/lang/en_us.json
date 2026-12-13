@@ -14,5 +14,10 @@
 	"elytra_target.lead": "Lead: %s blocks",
 	"key.elytra_target.crits": "Toggle crits only",
 	"elytra_target.crits_on": "Critical hits only",
-	"elytra_target.crits_off": "Any hits"
+	"elytra_target.crits_off": "Any hits",
+	"key.elytra_target.pick": "Pick target at crosshair",
+	"key.elytra_target.auto_firework": "Toggle auto fireworks",
+	"elytra_target.auto_firework_on": "Auto fireworks on",
+	"elytra_target.auto_firework_off": "Auto fireworks off",
+	"elytra_target.status": "%s | HP %s | %s blocks | lead %s | rockets %s | elytra %s"
 }

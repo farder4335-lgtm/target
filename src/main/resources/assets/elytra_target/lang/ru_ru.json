@@ -14,5 +14,10 @@
 	"elytra_target.lead": "Перегон: %s бл.",
 	"key.elytra_target.crits": "Только криты: вкл/выкл",
 	"elytra_target.crits_on": "Бью только критами",
-	"elytra_target.crits_off": "Бью и без критов"
+	"elytra_target.crits_off": "Бью и без критов",
+	"key.elytra_target.pick": "Выбрать цель под прицелом",
+	"key.elytra_target.auto_firework": "Авто-фейерверки: вкл/выкл",
+	"elytra_target.auto_firework_on": "Авто-фейерверки включены",
+	"elytra_target.auto_firework_off": "Авто-фейерверки выключены",
+	"elytra_target.status": "%s | HP %s | %s бл. | перегон %s | ракеты %s | элитры %s"
 }

@@ -10,13 +10,18 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
@@ -30,6 +35,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Elytra combat helper. Works only while the player is gliding. */
 public class ElytraTargetClient implements ClientModInitializer {
@@ -39,6 +45,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private static final double MAX_LEAD = 15.0;
 	/** How many ticks ahead the overshoot is predicted, because gliding cannot stop at once. */
 	private static final double BRAKE_TICKS = 4.0;
+
+	/** A wall or the ground closer than this many ticks of flight makes the mod pull up. */
+	private static final double AVOID_TICKS = 8.0;
+	private static final float PULL_UP_PITCH = -45.0F;
+	private static final int FIREWORK_PAUSE = 30;
 
 	private final Path configFile = FabricLoader.getInstance().getConfigDir().resolve("elytra_target.properties");
 	private final Set<String> friends = new LinkedHashSet<>();
@@ -51,6 +62,18 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private double closeRange = 6.0;
 	private boolean critsOnly = true;
 	private KeyMapping critKey;
+	private KeyMapping pickKey;
+	private KeyMapping autoFireworkKey;
+
+	private double prediction = 2.0;
+	private double fireworkDistance = 15.0;
+	private boolean avoidWalls = true;
+	private boolean autoFirework;
+	private boolean showStatus = true;
+	private int pullUpTicks;
+	private int fireworkWait;
+	private int statusWait;
+	private int ticks;
 	private float turnSide;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
@@ -75,6 +98,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 		leadUpKey = key("lead_up", GLFW.GLFW_KEY_RIGHT_BRACKET, category);
 		leadDownKey = key("lead_down", GLFW.GLFW_KEY_LEFT_BRACKET, category);
 		critKey = key("crits", GLFW.GLFW_KEY_K, category);
+		pickKey = key("pick", GLFW.GLFW_KEY_V, category);
+		autoFireworkKey = key("auto_firework", GLFW.GLFW_KEY_B, category);
 		load();
 		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 		// the camera is turned every frame: turning it once per tick looks like shaking
@@ -116,21 +141,87 @@ public class ElytraTargetClient implements ClientModInitializer {
 		while (fireworkKey.consumeClick()) {
 			useFirework(mc, player);
 		}
+		while (autoFireworkKey.consumeClick()) {
+			autoFirework = !autoFirework;
+			save();
+			message(player, Component.translatable(autoFirework
+					? "elytra_target.auto_firework_on" : "elytra_target.auto_firework_off"));
+		}
+		while (pickKey.consumeClick()) {
+			pickTarget(mc, player);
+		}
+		ticks++;
+		fireworkWait = Math.max(0, fireworkWait - 1);
+		statusWait = Math.max(0, statusWait - 1);
+		pullUpTicks = Math.max(0, pullUpTicks - 1);
 
 		if (!enabled || !player.isFallFlying() || !player.isAlive()) {
 			target = null;
+			pullUpTicks = 0;
 			return;
 		}
 		if (!isValid(player, target, range * 2.0)) {
 			target = nearest(mc, player);
-			if (target != null) {
-				message(player, Component.translatable("elytra_target.target", target.getScoreboardName()));
+		}
+		if (target == null) {
+			return;
+		}
+		plan(player, target);
+		if (avoidWalls && isCrashAhead(mc, player)) {
+			pullUpTicks = 10;
+		}
+		if (autoFirework) {
+			boostIfNeeded(mc, player, target);
+		}
+		attack(mc, player, target);
+		if (showStatus && statusWait == 0 && ticks % 5 == 0) {
+			showTarget(player, target);
+		}
+	}
+
+	private static Vec3 velocity(LocalPlayer player) {
+		return new Vec3(player.getX() - player.xo, player.getY() - player.yo, player.getZ() - player.zo);
+	}
+
+	private static boolean isCrashAhead(Minecraft mc, LocalPlayer player) {
+		Vec3 velocity = velocity(player);
+		if (velocity.length() < 0.5) {
+			return false;
+		}
+		Vec3 from = player.position();
+		ClipContext path = new ClipContext(from, from.add(velocity.scale(AVOID_TICKS)),
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player);
+		return mc.level.clip(path).getType() != HitResult.Type.MISS;
+	}
+
+	/** Uses a rocket when the target is far ahead and the player is not catching up fast enough. */
+	private void boostIfNeeded(Minecraft mc, LocalPlayer player, Player other) {
+		if (fireworkWait > 0 || braking || pullUpTicks > 0 || player.distanceTo(other) < fireworkDistance) {
+			return;
+		}
+		Vec3 toTarget = other.position().subtract(player.position()).normalize();
+		if (player.getViewVector(1.0F).dot(toTarget) > 0.9 && velocity(player).dot(toTarget) < 1.2) {
+			useFirework(mc, player);
+		}
+	}
+
+	private void showTarget(LocalPlayer player, Player other) {
+		ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
+		int durability = chest.is(Items.ELYTRA) ? chest.getMaxDamage() - chest.getDamageValue() : 0;
+		int rockets = player.getOffhandItem().is(Items.FIREWORK_ROCKET) ? player.getOffhandItem().getCount() : 0;
+		for (int slot = 0; slot < 9; slot++) {
+			ItemStack stack = player.getInventory().getItem(slot);
+			if (stack.is(Items.FIREWORK_ROCKET)) {
+				rockets += stack.getCount();
 			}
 		}
-		if (target != null) {
-			plan(player, target);
-			attack(mc, player, target);
-		}
+		player.sendOverlayMessage(Component.translatable("elytra_target.status",
+				other.getScoreboardName(),
+				String.valueOf(Math.round(other.getHealth() + other.getAbsorptionAmount())),
+				String.valueOf(Math.round(player.distanceTo(other))),
+				String.valueOf(lead),
+				String.valueOf(rockets),
+				String.valueOf(durability)));
 	}
 
 	private boolean isValid(LocalPlayer player, Player other, double maxDistance) {
@@ -195,7 +286,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 		}
 
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
+		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0)
+				.add(targetVelocity.scale(prediction));
 		boolean close = player.distanceTo(other) < closeRange;
 		if (other.isFallFlying() && !braking && !close) {
 			// a slow target gets a smaller lead, so the point does not jump around it
@@ -206,7 +298,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
-		float share = (float) (1.0 - Math.exp(-smoothness * (close ? 2.5 : 1.0) * seconds));
+		boolean pullUp = pullUpTicks > 0;
+		if (pullUp) {
+			pitch = PULL_UP_PITCH;
+		}
+		float share = (float) (1.0 - Math.exp(-smoothness * (close || pullUp ? 2.5 : 1.0) * seconds));
 		float max = (float) (turnSpeed * 20.0 * seconds);
 
 		// almost straight above or below the yaw is meaningless and would spin the camera
@@ -217,7 +313,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		} else {
 			turnSide = Math.signum(yawError);
 		}
-		float yawStep = flat < 1.0 ? 0.0F : Mth.clamp(yawError * share, -max, max);
+		float yawStep = pullUp || flat < 1.0 ? 0.0F : Mth.clamp(yawError * share, -max, max);
 		float pitchStep = Mth.clamp((pitch - player.getXRot()) * share, -max, max);
 
 		player.setYRot(player.getYRot() + yawStep);
@@ -263,6 +359,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		if (!player.isFallFlying()) {
 			return;
 		}
+		fireworkWait = FIREWORK_PAUSE;
 		if (player.getOffhandItem().is(Items.FIREWORK_ROCKET)) {
 			mc.gameMode.useItem(player, InteractionHand.OFF_HAND);
 			return;
@@ -274,19 +371,20 @@ public class ElytraTargetClient implements ClientModInitializer {
 				inventory.setSelectedSlot(slot);
 				mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 				inventory.setSelectedSlot(previous);
+				// tell the server at once: a tick with the rocket in hand would reset the attack charge
+				player.connection.send(new ServerboundSetCarriedItemPacket(previous));
 				return;
 			}
 		}
 		message(player, Component.translatable("elytra_target.no_firework"));
 	}
 
-	/** Adds or removes the player closest to the crosshair from the friend list. */
-	private void toggleFriend(Minecraft mc, LocalPlayer player) {
+	private static Player underCrosshair(Minecraft mc, LocalPlayer player, double degrees, Predicate<Player> filter) {
 		Vec3 look = player.getViewVector(1.0F);
 		Player best = null;
-		double bestDot = Math.cos(Math.toRadians(10.0));
+		double bestDot = Math.cos(Math.toRadians(degrees));
 		for (Player other : mc.level.players()) {
-			if (other == player || !player.hasLineOfSight(other)) {
+			if (other == player || !filter.test(other) || !player.hasLineOfSight(other)) {
 				continue;
 			}
 			double dot = other.getBoundingBox().getCenter().subtract(player.getEyePosition()).normalize().dot(look);
@@ -295,6 +393,20 @@ public class ElytraTargetClient implements ClientModInitializer {
 				bestDot = dot;
 			}
 		}
+		return best;
+	}
+
+	private void pickTarget(Minecraft mc, LocalPlayer player) {
+		Player picked = underCrosshair(mc, player, 30.0, other -> isValid(player, other, range));
+		if (enabled && player.isFallFlying() && picked != null) {
+			target = picked;
+			message(player, Component.translatable("elytra_target.target", picked.getScoreboardName()));
+		}
+	}
+
+	/** Adds or removes the player closest to the crosshair from the friend list. */
+	private void toggleFriend(Minecraft mc, LocalPlayer player) {
+		Player best = underCrosshair(mc, player, 10.0, other -> true);
 		if (best == null) {
 			return;
 		}
@@ -314,7 +426,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 		message(player, Component.translatable("elytra_target.lead", String.valueOf(lead)));
 	}
 
-	private static void message(LocalPlayer player, Component text) {
+	private void message(LocalPlayer player, Component text) {
+		statusWait = 30; // keep the message readable before the target line returns
 		player.sendOverlayMessage(text);
 	}
 
@@ -332,6 +445,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 			smoothness = Math.max(1.0, Double.parseDouble(properties.getProperty("smoothness", "8.0")));
 			closeRange = Math.max(0.0, Double.parseDouble(properties.getProperty("closeRange", "6.0")));
 			critsOnly = Boolean.parseBoolean(properties.getProperty("critsOnly", "true"));
+			prediction = Math.max(0.0, Double.parseDouble(properties.getProperty("prediction", "2.0")));
+			fireworkDistance = Double.parseDouble(properties.getProperty("fireworkDistance", "15.0"));
+			avoidWalls = Boolean.parseBoolean(properties.getProperty("avoidWalls", "true"));
+			autoFirework = Boolean.parseBoolean(properties.getProperty("autoFirework", "false"));
+			showStatus = Boolean.parseBoolean(properties.getProperty("showStatus", "true"));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
 			save(); // adds settings that are new in this version to the file
@@ -348,6 +466,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("smoothness", String.valueOf(smoothness));
 		properties.setProperty("closeRange", String.valueOf(closeRange));
 		properties.setProperty("critsOnly", String.valueOf(critsOnly));
+		properties.setProperty("prediction", String.valueOf(prediction));
+		properties.setProperty("fireworkDistance", String.valueOf(fireworkDistance));
+		properties.setProperty("avoidWalls", String.valueOf(avoidWalls));
+		properties.setProperty("autoFirework", String.valueOf(autoFirework));
+		properties.setProperty("showStatus", String.valueOf(showStatus));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");
