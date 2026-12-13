@@ -11,5 +11,8 @@
 	"elytra_target.no_firework": "Нет фейерверков в хотбаре",
 	"elytra_target.friend_added": "%s теперь в друзьях",
 	"elytra_target.friend_removed": "%s убран из друзей",
-	"elytra_target.lead": "Перегон: %s бл."
+	"elytra_target.lead": "Перегон: %s бл.",
+	"key.elytra_target.crits": "Только криты: вкл/выкл",
+	"elytra_target.crits_on": "Бью только критами",
+	"elytra_target.crits_off": "Бью и без критов"
 }

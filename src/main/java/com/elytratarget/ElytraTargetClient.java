@@ -48,8 +48,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private double smoothness = 8.0;
 	/** Set while the player is about to get further ahead of the target than the lead allows. */
 	private boolean braking;
-	/** Set while flying away from a standing target that is still closer than the lead. */
-	private boolean holding;
+	private double closeRange = 6.0;
+	private boolean critsOnly = true;
+	private KeyMapping critKey;
 	private float turnSide;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
@@ -73,6 +74,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		friendKey = key("friend", GLFW.GLFW_KEY_J, category);
 		leadUpKey = key("lead_up", GLFW.GLFW_KEY_RIGHT_BRACKET, category);
 		leadDownKey = key("lead_down", GLFW.GLFW_KEY_LEFT_BRACKET, category);
+		critKey = key("crits", GLFW.GLFW_KEY_K, category);
 		load();
 		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 		// the camera is turned every frame: turning it once per tick looks like shaking
@@ -106,6 +108,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 		while (friendKey.consumeClick()) {
 			toggleFriend(mc, player);
 		}
+		while (critKey.consumeClick()) {
+			critsOnly = !critsOnly;
+			save();
+			message(player, Component.translatable(critsOnly ? "elytra_target.crits_on" : "elytra_target.crits_off"));
+		}
 		while (fireworkKey.consumeClick()) {
 			useFirework(mc, player);
 		}
@@ -114,7 +121,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			target = null;
 			return;
 		}
-		if (!isValid(player, target)) {
+		if (!isValid(player, target, range * 2.0)) {
 			target = nearest(mc, player);
 			if (target != null) {
 				message(player, Component.translatable("elytra_target.target", target.getScoreboardName()));
@@ -126,17 +133,17 @@ public class ElytraTargetClient implements ClientModInitializer {
 		}
 	}
 
-	private boolean isValid(LocalPlayer player, Player other) {
+	private boolean isValid(LocalPlayer player, Player other, double maxDistance) {
 		return other != null && other != player && other.isAlive() && !other.isRemoved()
 				&& !other.isSpectator() && !other.isCreative()
 				&& !friends.contains(other.getScoreboardName())
-				&& player.distanceTo(other) <= range;
+				&& player.distanceTo(other) <= maxDistance;
 	}
 
 	private Player nearest(Minecraft mc, LocalPlayer player) {
 		Player best = null;
 		for (Player other : mc.level.players()) {
-			if (isValid(player, other) && player.hasLineOfSight(other)
+			if (isValid(player, other, range) && player.hasLineOfSight(other)
 					&& (best == null || player.distanceToSqr(other) < player.distanceToSqr(best))) {
 				best = other;
 			}
@@ -159,7 +166,6 @@ public class ElytraTargetClient implements ClientModInitializer {
 		Vec3 own = new Vec3(player.getX() - player.xo, player.getY() - player.yo, player.getZ() - player.zo);
 		Vec3 fromTarget = player.position().subtract(other.position());
 		double limit = Math.max(lead, 1.0);
-		holding = false;
 
 		if (targetVelocity.length() > 0.2) {
 			Vec3 direction = targetVelocity.normalize();
@@ -172,8 +178,6 @@ public class ElytraTargetClient implements ClientModInitializer {
 			}
 		} else {
 			braking = false;
-			boolean away = own.dot(fromTarget) > 0.0;
-			holding = away && fromTarget.length() + own.length() * BRAKE_TICKS < limit;
 		}
 	}
 
@@ -186,13 +190,14 @@ public class ElytraTargetClient implements ClientModInitializer {
 		LocalPlayer player = mc.player;
 		Player other = target;
 		if (!enabled || mc.isPaused() || player == null || other == null || other.isRemoved() || !player.isFallFlying()
-				|| velocityOwner != other || holding) {
+				|| velocityOwner != other) {
 			return;
 		}
 
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
 		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
-		if (other.isFallFlying() && !braking) {
+		boolean close = player.distanceTo(other) < closeRange;
+		if (other.isFallFlying() && !braking && !close) {
 			// a slow target gets a smaller lead, so the point does not jump around it
 			point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
 		}
@@ -201,7 +206,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
-		float share = (float) (1.0 - Math.exp(-smoothness * seconds));
+		float share = (float) (1.0 - Math.exp(-smoothness * (close ? 2.5 : 1.0) * seconds));
 		float max = (float) (turnSpeed * 20.0 * seconds);
 
 		// almost straight above or below the yaw is meaningless and would spin the camera
@@ -228,9 +233,16 @@ public class ElytraTargetClient implements ClientModInitializer {
 				&& !player.hasEffect(MobEffects.BLINDNESS);
 	}
 
-	/** Hits once the attack cooldown is full and the target is within reach. */
+	/** Hits when the target is within reach and the attack is charged. */
 	private void attack(Minecraft mc, LocalPlayer player, Player other) {
-		if (player.isUsingItem() || player.getAttackStrengthScale(0.0F) < 1.0F || !canCrit(player)) {
+		if (player.isUsingItem() || (critsOnly && !canCrit(player))) {
+			return;
+		}
+		// the usual full charge; slightly less is accepted if the target is about to get away
+		boolean leaving = other.position().subtract(player.position())
+				.dot(targetVelocity.subtract(player.position().subtract(player.xo, player.yo, player.zo))) > 0.0;
+		float charge = player.getAttackStrengthScale(leaving ? 0.5F : 0.0F);
+		if (leaving ? charge <= 0.9F : charge < 1.0F) {
 			return;
 		}
 		double reach = player.entityInteractionRange();
@@ -238,7 +250,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 				|| !player.hasLineOfSight(other)) {
 			return;
 		}
-		if (player.isSprinting()) {
+		if (critsOnly && player.isSprinting()) {
 			// a sprinting hit is never critical; hit on the next tick, after the server learns of the stop
 			player.setSprinting(false);
 			return;
@@ -318,6 +330,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 			range = Double.parseDouble(properties.getProperty("range", "50.0"));
 			turnSpeed = Double.parseDouble(properties.getProperty("turnSpeed", "30.0"));
 			smoothness = Math.max(1.0, Double.parseDouble(properties.getProperty("smoothness", "8.0")));
+			closeRange = Math.max(0.0, Double.parseDouble(properties.getProperty("closeRange", "6.0")));
+			critsOnly = Boolean.parseBoolean(properties.getProperty("critsOnly", "true"));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
 			save(); // adds settings that are new in this version to the file
@@ -332,6 +346,8 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("range", String.valueOf(range));
 		properties.setProperty("turnSpeed", String.valueOf(turnSpeed));
 		properties.setProperty("smoothness", String.valueOf(smoothness));
+		properties.setProperty("closeRange", String.valueOf(closeRange));
+		properties.setProperty("critsOnly", String.valueOf(critsOnly));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");

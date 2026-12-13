@@ -11,5 +11,8 @@
 	"elytra_target.no_firework": "No fireworks in hotbar",
 	"elytra_target.friend_added": "%s added to friends",
 	"elytra_target.friend_removed": "%s removed from friends",
-	"elytra_target.lead": "Lead: %s blocks"
+	"elytra_target.lead": "Lead: %s blocks",
+	"key.elytra_target.crits": "Toggle crits only",
+	"elytra_target.crits_on": "Critical hits only",
+	"elytra_target.crits_off": "Any hits"
 }
