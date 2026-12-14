@@ -1,0 +1,35 @@
+name: API dump
+on:
+  push:
+    branches: [api-dump]
+permissions:
+  contents: write
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - run: gradle build
+      - run: |
+          JARS=$(find ~/.gradle .gradle -name '*.jar' | grep -i minecraft | grep -v sources)
+          CP=$(find ~/.gradle .gradle -name '*.jar' | grep -v sources | tr '\n' ':')
+          {
+            for j in $JARS; do unzip -l $j | grep -oE 'net/minecraft/(gizmos|client/gui/components)/[A-Za-z]+\.class'; done | sort -u
+            for c in net.minecraft.gizmos.Gizmos net.minecraft.gizmos.GizmoStyle net.minecraft.gizmos.GizmoProperties \
+                     net.minecraft.client.Minecraft net.minecraft.client.gui.Gui net.minecraft.client.gui.screens.Screen \
+                     'net.minecraft.client.gui.components.Button$Builder' net.minecraft.client.gui.components.StringWidget; do
+              echo "=== $c"; javap -cp "$CP" -public "$c" | grep -iE 'class|interface|gizmo|screen|static|public .*\((.*)\)' 
+            done
+          } > api.txt 2>&1 || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f api.txt
+          git commit -m "API dump"
+          git push
