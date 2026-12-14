@@ -21,9 +21,7 @@ jobs:
           JARS=$(find ~/.gradle .gradle -name '*.jar' | grep -i minecraft | grep -v sources)
           CP=$(find ~/.gradle .gradle -name '*.jar' | grep -v sources | tr '\n' ':')
           {
-            for j in $JARS; do unzip -l $j | grep -oE 'net/minecraft/(gizmos|client/gui/components)/[A-Za-z]+\.class'; done | sort -u
-            for c in net.minecraft.gizmos.Gizmos net.minecraft.gizmos.GizmoStyle net.minecraft.gizmos.GizmoProperties \
-                     net.minecraft.client.Minecraft net.minecraft.client.gui.Gui net.minecraft.client.gui.screens.Screen \
+            for c in net.minecraft.client.renderer.GameRenderer net.minecraft.client.Camera net.minecraft.client.gui.GuiGraphicsExtractor net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement net.minecraft.gizmos.GizmoProperties net.minecraft.client.gui.components.Button \
                      'net.minecraft.client.gui.components.Button$Builder' net.minecraft.client.gui.components.StringWidget; do
               echo "=== $c"; javap -cp "$CP" -public "$c" | grep -iE 'class|interface|gizmo|screen|static|public .*\((.*)\)' 
             done
