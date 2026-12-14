@@ -74,6 +74,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private int fireworkWait;
 	private int statusWait;
 	private int ticks;
+	private KeyMapping modeKey;
+	/** Look forward along the target's course when level with it or ahead, instead of turning back. */
+	private boolean forwardMode = true;
+	/** How far in front of the target the player is, along the target's course. */
+	private double aheadOfTarget;
 	private float turnSide;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
@@ -100,6 +105,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		critKey = key("crits", GLFW.GLFW_KEY_K, category);
 		pickKey = key("pick", GLFW.GLFW_KEY_V, category);
 		autoFireworkKey = key("auto_firework", GLFW.GLFW_KEY_B, category);
+		modeKey = key("mode", GLFW.GLFW_KEY_N, category);
 		load();
 		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 		// the camera is turned every frame: turning it once per tick looks like shaking
@@ -146,6 +152,11 @@ public class ElytraTargetClient implements ClientModInitializer {
 			save();
 			message(player, Component.translatable(autoFirework
 					? "elytra_target.auto_firework_on" : "elytra_target.auto_firework_off"));
+		}
+		while (modeKey.consumeClick()) {
+			forwardMode = !forwardMode;
+			save();
+			message(player, Component.translatable(forwardMode ? "elytra_target.mode_forward" : "elytra_target.mode_return"));
 		}
 		while (pickKey.consumeClick()) {
 			pickTarget(mc, player);
@@ -261,6 +272,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		if (targetVelocity.length() > 0.2) {
 			Vec3 direction = targetVelocity.normalize();
 			double ahead = fromTarget.dot(direction);
+			aheadOfTarget = ahead;
 			double predicted = ahead + Math.max(own.subtract(targetVelocity).dot(direction), 0.0) * BRAKE_TICKS;
 			if (predicted > limit) {
 				braking = true;
@@ -295,9 +307,17 @@ public class ElytraTargetClient implements ClientModInitializer {
 		}
 
 		Vec3 delta = point.subtract(player.getEyePosition(partial));
+		boolean forward = forwardMode && targetVelocity.length() > 0.2 && aheadOfTarget > -2.0;
+		if (forward) {
+			delta = targetVelocity.normalize().scale(10.0);
+		}
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
+		if (forward) {
+			// too far ahead: nose up to lose speed without turning away from the course
+			pitch = Math.max(-90.0F, pitch - (float) Math.min(30.0, Math.max(0.0, aheadOfTarget - lead) * 6.0));
+		}
 		boolean pullUp = pullUpTicks > 0;
 		if (pullUp) {
 			pitch = PULL_UP_PITCH;
@@ -449,6 +469,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			fireworkDistance = Double.parseDouble(properties.getProperty("fireworkDistance", "15.0"));
 			avoidWalls = Boolean.parseBoolean(properties.getProperty("avoidWalls", "true"));
 			autoFirework = Boolean.parseBoolean(properties.getProperty("autoFirework", "false"));
+			forwardMode = Boolean.parseBoolean(properties.getProperty("forwardMode", "true"));
 			showStatus = Boolean.parseBoolean(properties.getProperty("showStatus", "true"));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
@@ -471,6 +492,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("avoidWalls", String.valueOf(avoidWalls));
 		properties.setProperty("autoFirework", String.valueOf(autoFirework));
 		properties.setProperty("showStatus", String.valueOf(showStatus));
+		properties.setProperty("forwardMode", String.valueOf(forwardMode));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");

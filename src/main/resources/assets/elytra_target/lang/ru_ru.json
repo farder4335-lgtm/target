@@ -19,5 +19,8 @@
 	"key.elytra_target.auto_firework": "Авто-фейерверки: вкл/выкл",
 	"elytra_target.auto_firework_on": "Авто-фейерверки включены",
 	"elytra_target.auto_firework_off": "Авто-фейерверки выключены",
-	"elytra_target.status": "%s | HP %s | %s бл. | перегон %s | ракеты %s | элитры %s"
+	"elytra_target.status": "%s | HP %s | %s бл. | перегон %s | ракеты %s | элитры %s",
+	"key.elytra_target.mode": "Режим перегона",
+	"elytra_target.mode_forward": "Перегон: лететь вперёд",
+	"elytra_target.mode_return": "Перегон: разворачиваться"
 }

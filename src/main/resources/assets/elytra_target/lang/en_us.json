@@ -19,5 +19,8 @@
 	"key.elytra_target.auto_firework": "Toggle auto fireworks",
 	"elytra_target.auto_firework_on": "Auto fireworks on",
 	"elytra_target.auto_firework_off": "Auto fireworks off",
-	"elytra_target.status": "%s | HP %s | %s blocks | lead %s | rockets %s | elytra %s"
+	"elytra_target.status": "%s | HP %s | %s blocks | lead %s | rockets %s | elytra %s",
+	"key.elytra_target.mode": "Overtake mode",
+	"elytra_target.mode_forward": "Overtake: keep forward",
+	"elytra_target.mode_return": "Overtake: turn back"
 }
