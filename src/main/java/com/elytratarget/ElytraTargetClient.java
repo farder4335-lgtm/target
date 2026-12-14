@@ -305,6 +305,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			boolean passed = ahead > (chasing ? -2.0 : -0.5);
 			chasing = forwardMode && !inFront && passed && heading.dot(direction) > (chasing ? 0.3 : 0.7)
 					&& ahead < lead + GIVE_UP;
+			double predicted = ahead + Math.max(own.subtract(targetVelocity).dot(direction), 0.0) * BRAKE_TICKS;
 			if (predicted > limit) {
 				braking = true;
 			} else if (predicted < limit * 0.5) {
