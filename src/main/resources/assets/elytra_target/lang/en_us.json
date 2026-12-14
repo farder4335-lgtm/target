@@ -22,5 +22,21 @@
 	"elytra_target.status": "%s | HP %s | %s blocks | lead %s | rockets %s | elytra %s",
 	"key.elytra_target.mode": "Overtake mode",
 	"elytra_target.mode_forward": "Overtake: keep forward",
-	"elytra_target.mode_return": "Overtake: turn back"
+	"elytra_target.mode_return": "Overtake: turn back",
+	"key.elytra_target.menu": "Settings menu",
+	"elytra_target.menu": "Elytra Target settings",
+	"elytra_target.yes": "yes",
+	"elytra_target.no": "no",
+	"elytra_target.menu.crits": "Crits only: %s",
+	"elytra_target.menu.forward": "Forward overtake: %s",
+	"elytra_target.menu.fireworks": "Auto fireworks: %s",
+	"elytra_target.menu.walls": "Avoid walls: %s",
+	"elytra_target.menu.marker": "Target marker: %s",
+	"elytra_target.menu.status": "Info line: %s",
+	"elytra_target.menu.lead": "Lead: %s",
+	"elytra_target.menu.range": "Range: %s",
+	"elytra_target.menu.smoothness": "Smoothness: %s",
+	"elytra_target.menu.close": "Close range: %s",
+	"elytra_target.menu.prediction": "Prediction: %s",
+	"elytra_target.menu.firework_distance": "Rocket from: %s"
 }

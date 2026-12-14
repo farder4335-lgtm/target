@@ -4,10 +4,14 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
@@ -23,6 +27,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3fc;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
@@ -33,8 +38,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
 import java.util.function.Predicate;
 
 /** Elytra combat helper. Works only while the player is gliding. */
@@ -50,6 +59,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private static final double AVOID_TICKS = 8.0;
 	private static final float PULL_UP_PITCH = -45.0F;
 	private static final int FIREWORK_PAUSE = 30;
+
+	/** Once this much further ahead than the lead, forward mode gives up and turns back. */
+	private static final double GIVE_UP = 25.0;
 
 	private final Path configFile = FabricLoader.getInstance().getConfigDir().resolve("elytra_target.properties");
 	private final Set<String> friends = new LinkedHashSet<>();
@@ -79,6 +91,10 @@ public class ElytraTargetClient implements ClientModInitializer {
 	private boolean forwardMode = true;
 	/** How far in front of the target the player is, along the target's course. */
 	private double aheadOfTarget;
+	/** Set while flying the same way as the target in forward mode. */
+	private boolean chasing;
+	private KeyMapping menuKey;
+	private boolean showMarker = true;
 	private float turnSide;
 
 	private Vec3 targetVelocity = Vec3.ZERO;
@@ -106,7 +122,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 		pickKey = key("pick", GLFW.GLFW_KEY_V, category);
 		autoFireworkKey = key("auto_firework", GLFW.GLFW_KEY_B, category);
 		modeKey = key("mode", GLFW.GLFW_KEY_N, category);
+		menuKey = key("menu", GLFW.GLFW_KEY_RIGHT_SHIFT, category);
 		load();
+		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "marker"), this::drawMarker);
 		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 		// the camera is turned every frame: turning it once per tick looks like shaking
 		LevelRenderEvents.COLLECT_SUBMITS.register(context -> aim(Minecraft.getInstance()));
@@ -153,6 +171,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 			message(player, Component.translatable(autoFirework
 					? "elytra_target.auto_firework_on" : "elytra_target.auto_firework_off"));
 		}
+		while (menuKey.consumeClick()) {
+			mc.gui.setScreen(menu());
+		}
 		while (modeKey.consumeClick()) {
 			forwardMode = !forwardMode;
 			save();
@@ -169,6 +190,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 		if (!enabled || !player.isFallFlying() || !player.isAlive()) {
 			target = null;
 			pullUpTicks = 0;
+			return;
+		}
+		if (mc.gui.screen() instanceof SettingsScreen) {
 			return;
 		}
 		if (!isValid(player, target, range * 2.0)) {
@@ -263,6 +287,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			targetVelocity = raw;
 			velocityOwner = other;
 			braking = false;
+			chasing = false;
 		}
 
 		Vec3 own = new Vec3(player.getX() - player.xo, player.getY() - player.yo, player.getZ() - player.zo);
@@ -273,6 +298,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 			Vec3 direction = targetVelocity.normalize();
 			double ahead = fromTarget.dot(direction);
 			aheadOfTarget = ahead;
+			// entering needs clearly the same course, so a head-on approach never turns the player away
+			double sameWay = own.length() > 0.1 ? own.normalize().dot(direction) : 0.0;
+			chasing = forwardMode && sameWay > (chasing ? 0.0 : 0.5) && ahead < lead + GIVE_UP;
 			double predicted = ahead + Math.max(own.subtract(targetVelocity).dot(direction), 0.0) * BRAKE_TICKS;
 			if (predicted > limit) {
 				braking = true;
@@ -281,6 +309,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			}
 		} else {
 			braking = false;
+			chasing = false;
 		}
 	}
 
@@ -293,7 +322,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		LocalPlayer player = mc.player;
 		Player other = target;
 		if (!enabled || mc.isPaused() || player == null || other == null || other.isRemoved() || !player.isFallFlying()
-				|| velocityOwner != other) {
+				|| velocityOwner != other || mc.gui.screen() instanceof SettingsScreen) {
 			return;
 		}
 
@@ -301,22 +330,30 @@ public class ElytraTargetClient implements ClientModInitializer {
 		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0)
 				.add(targetVelocity.scale(prediction));
 		boolean close = player.distanceTo(other) < closeRange;
-		if (other.isFallFlying() && !braking && !close) {
-			// a slow target gets a smaller lead, so the point does not jump around it
-			point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
-		}
-
-		Vec3 delta = point.subtract(player.getEyePosition(partial));
-		boolean forward = forwardMode && targetVelocity.length() > 0.2 && aheadOfTarget > -2.0;
+		boolean forward = chasing && forwardMode && targetVelocity.length() > 0.2;
+		Vec3 eye = player.getEyePosition(partial);
+		Vec3 delta;
 		if (forward) {
-			delta = targetVelocity.normalize().scale(10.0);
+			// keep to the target's course and slide sideways onto its line, never looking back
+			Vec3 course = targetVelocity.normalize();
+			Vec3 toTarget = point.subtract(eye);
+			double along = toTarget.dot(course);
+			Vec3 side = toTarget.subtract(course.scale(along));
+			// at least as far forward as sideways: no more than 45 degrees off the course
+			delta = side.add(course.scale(Math.max(along + lead, Math.max(8.0, side.length()))));
+		} else {
+			if (other.isFallFlying() && !braking && !close) {
+				// a slow target gets a smaller lead, so the point does not jump around it
+				point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
+			}
+			delta = point.subtract(eye);
 		}
 		double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 		float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
 		float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, flat));
 		if (forward) {
 			// too far ahead: nose up to lose speed without turning away from the course
-			pitch = Math.max(-90.0F, pitch - (float) Math.min(30.0, Math.max(0.0, aheadOfTarget - lead) * 6.0));
+			pitch = Math.max(-90.0F, pitch - (float) Math.min(25.0, Math.max(0.0, aheadOfTarget - lead) * 5.0));
 		}
 		boolean pullUp = pullUpTicks > 0;
 		if (pullUp) {
@@ -340,6 +377,98 @@ public class ElytraTargetClient implements ClientModInitializer {
 		player.setXRot(Mth.clamp(player.getXRot() + pitchStep, -90.0F, 90.0F));
 		player.yRotO += yawStep;
 		player.xRotO += pitchStep;
+	}
+
+	/** A square around the target, or an arrow with the distance when it is off screen. */
+	private void drawMarker(GuiGraphicsExtractor graphics, DeltaTracker tracker) {
+		Minecraft mc = Minecraft.getInstance();
+		LocalPlayer player = mc.player;
+		Player other = target;
+		if (!showMarker || !enabled || player == null || other == null || other.isRemoved()) {
+			return;
+		}
+
+		float partial = tracker.getGameTimeDeltaPartialTick(false);
+		Vec3 center = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
+		Camera camera = mc.gameRenderer.mainCamera();
+		Vec3 offset = center.subtract(camera.position());
+		Vector3fc front = camera.forwardVector();
+		boolean visible = offset.x * front.x() + offset.y * front.y() + offset.z * front.z() > 0.1;
+
+		double reach = player.entityInteractionRange();
+		boolean inReach = other.getBoundingBox().distanceToSqr(player.getEyePosition()) <= reach * reach;
+		int color = inReach ? 0xFFFF4040 : 0xFFFFFFFF;
+		int width = graphics.guiWidth();
+		int height = graphics.guiHeight();
+		String info = other.getScoreboardName() + "  " + Math.round(other.getHealth() + other.getAbsorptionAmount())
+				+ " HP  " + Math.round(player.distanceTo(other)) + " m";
+
+		if (visible) {
+			Vec3 screen = mc.gameRenderer.projectPointToScreen(center);
+			int x = (int) Math.round((screen.x + 1.0) / 2.0 * width);
+			int y = (int) Math.round((1.0 - screen.y) / 2.0 * height);
+			if (x >= 0 && x < width && y >= 0 && y < height) {
+				int half = (int) Mth.clamp(160.0 / Math.max(offset.length(), 1.0), 7.0, 24.0);
+				corners(graphics, x, y, half, color);
+				graphics.centeredText(mc.font, info, x, y - half - 11, color);
+				return;
+			}
+		}
+
+		Vector3fc leftSide = camera.leftVector();
+		boolean left = offset.x * leftSide.x() + offset.y * leftSide.y() + offset.z * leftSide.z() > 0.0;
+		String arrow = left ? "<<  " + info : info + "  >>";
+		graphics.centeredText(mc.font, arrow, left ? width / 4 : width * 3 / 4, height / 2 + 12, color);
+	}
+
+	private static void corners(GuiGraphicsExtractor graphics, int x, int y, int half, int color) {
+		int length = Math.max(3, half / 2);
+		for (int sideX = -1; sideX <= 1; sideX += 2) {
+			for (int sideY = -1; sideY <= 1; sideY += 2) {
+				int cornerX = x + sideX * half;
+				int cornerY = y + sideY * half;
+				int endX = cornerX - sideX * length;
+				int endY = cornerY - sideY * length;
+				graphics.fill(Math.min(cornerX, endX), cornerY - 1, Math.max(cornerX, endX), cornerY + 1, color);
+				graphics.fill(cornerX - 1, Math.min(cornerY, endY), cornerX + 1, Math.max(cornerY, endY), color);
+			}
+		}
+	}
+
+	private SettingsScreen menu() {
+		return new SettingsScreen(List.of(
+				toggle("crits", () -> critsOnly, () -> critsOnly = !critsOnly),
+				toggle("forward", () -> forwardMode, () -> {
+					forwardMode = !forwardMode;
+					chasing = false;
+				}),
+				toggle("fireworks", () -> autoFirework, () -> autoFirework = !autoFirework),
+				toggle("walls", () -> avoidWalls, () -> avoidWalls = !avoidWalls),
+				toggle("marker", () -> showMarker, () -> showMarker = !showMarker),
+				toggle("status", () -> showStatus, () -> showStatus = !showStatus)
+		), List.of(
+				value("lead", () -> lead, next -> lead = next, LEAD_STEP, 0.0, MAX_LEAD),
+				value("range", () -> range, next -> range = next, 10.0, 10.0, 150.0),
+				value("smoothness", () -> smoothness, next -> smoothness = next, 1.0, 1.0, 30.0),
+				value("close", () -> closeRange, next -> closeRange = next, 1.0, 0.0, 15.0),
+				value("prediction", () -> prediction, next -> prediction = next, 0.5, 0.0, 10.0),
+				value("firework_distance", () -> fireworkDistance, next -> fireworkDistance = next, 5.0, 5.0, 60.0)
+		));
+	}
+
+	private SettingsScreen.Toggle toggle(String name, BooleanSupplier value, Runnable flip) {
+		return new SettingsScreen.Toggle(name, value, () -> {
+			flip.run();
+			save();
+		});
+	}
+
+	private SettingsScreen.Value value(String name, DoubleSupplier value, DoubleConsumer set,
+			double step, double min, double max) {
+		return new SettingsScreen.Value(name, value, next -> {
+			set.accept(next);
+			save();
+		}, step, min, max);
 	}
 
 	/** Whether a hit made right now is a critical one. */
@@ -470,6 +599,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 			avoidWalls = Boolean.parseBoolean(properties.getProperty("avoidWalls", "true"));
 			autoFirework = Boolean.parseBoolean(properties.getProperty("autoFirework", "false"));
 			forwardMode = Boolean.parseBoolean(properties.getProperty("forwardMode", "true"));
+			showMarker = Boolean.parseBoolean(properties.getProperty("marker", "true"));
 			showStatus = Boolean.parseBoolean(properties.getProperty("showStatus", "true"));
 			Arrays.stream(properties.getProperty("friends", "").split(","))
 					.map(String::trim).filter(name -> !name.isEmpty()).forEach(friends::add);
@@ -493,6 +623,7 @@ public class ElytraTargetClient implements ClientModInitializer {
 		properties.setProperty("autoFirework", String.valueOf(autoFirework));
 		properties.setProperty("showStatus", String.valueOf(showStatus));
 		properties.setProperty("forwardMode", String.valueOf(forwardMode));
+		properties.setProperty("marker", String.valueOf(showMarker));
 		properties.setProperty("friends", String.join(",", friends));
 		try (Writer writer = Files.newBufferedWriter(configFile, StandardCharsets.UTF_8)) {
 			properties.store(writer, "Elytra Target");

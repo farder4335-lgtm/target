@@ -22,5 +22,21 @@
 	"elytra_target.status": "%s | HP %s | %s бл. | перегон %s | ракеты %s | элитры %s",
 	"key.elytra_target.mode": "Режим перегона",
 	"elytra_target.mode_forward": "Перегон: лететь вперёд",
-	"elytra_target.mode_return": "Перегон: разворачиваться"
+	"elytra_target.mode_return": "Перегон: разворачиваться",
+	"key.elytra_target.menu": "Меню настроек",
+	"elytra_target.menu": "Elytra Target — настройки",
+	"elytra_target.yes": "да",
+	"elytra_target.no": "нет",
+	"elytra_target.menu.crits": "Только криты: %s",
+	"elytra_target.menu.forward": "Перегон вперёд: %s",
+	"elytra_target.menu.fireworks": "Авто-фейерверки: %s",
+	"elytra_target.menu.walls": "Обход стен: %s",
+	"elytra_target.menu.marker": "Метка на цели: %s",
+	"elytra_target.menu.status": "Строка инфо: %s",
+	"elytra_target.menu.lead": "Перегон: %s",
+	"elytra_target.menu.range": "Радиус: %s",
+	"elytra_target.menu.smoothness": "Плавность: %s",
+	"elytra_target.menu.close": "Ближний бой: %s",
+	"elytra_target.menu.prediction": "Упреждение: %s",
+	"elytra_target.menu.firework_distance": "Ракета от: %s"
 }
