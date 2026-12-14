@@ -298,10 +298,13 @@ public class ElytraTargetClient implements ClientModInitializer {
 			Vec3 direction = targetVelocity.normalize();
 			double ahead = fromTarget.dot(direction);
 			aheadOfTarget = ahead;
-			// entering needs clearly the same course, so a head-on approach never turns the player away
-			double sameWay = own.length() > 0.1 ? own.normalize().dot(direction) : 0.0;
-			chasing = forwardMode && sameWay > (chasing ? 0.0 : 0.5) && ahead < lead + GIVE_UP;
-			double predicted = ahead + Math.max(own.subtract(targetVelocity).dot(direction), 0.0) * BRAKE_TICKS;
+			// the target's course is followed only after really passing it: while it is still in front,
+			// copying its course would mean turning away together with it
+			Vec3 heading = own.length() > 0.1 ? own.normalize() : Vec3.ZERO;
+			boolean inFront = other.position().subtract(player.position()).dot(heading) > 2.0;
+			boolean passed = ahead > (chasing ? -2.0 : -0.5);
+			chasing = forwardMode && !inFront && passed && heading.dot(direction) > (chasing ? 0.3 : 0.7)
+					&& ahead < lead + GIVE_UP;
 			if (predicted > limit) {
 				braking = true;
 			} else if (predicted < limit * 0.5) {
@@ -327,11 +330,14 @@ public class ElytraTargetClient implements ClientModInitializer {
 		}
 
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-		Vec3 point = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0)
-				.add(targetVelocity.scale(prediction));
+		Vec3 eye = player.getEyePosition(partial);
+		Vec3 body = other.getPosition(partial).add(0.0, other.getBbHeight() / 2.0, 0.0);
+		Vec3 line = body.subtract(eye).normalize();
+		// an approaching target is predicted only sideways, or the point gets behind the player too early
+		Vec3 move = targetVelocity.subtract(line.scale(Math.min(0.0, targetVelocity.dot(line))));
+		Vec3 point = body.add(move.scale(prediction));
 		boolean close = player.distanceTo(other) < closeRange;
 		boolean forward = chasing && forwardMode && targetVelocity.length() > 0.2;
-		Vec3 eye = player.getEyePosition(partial);
 		Vec3 delta;
 		if (forward) {
 			// keep to the target's course and slide sideways onto its line, never looking back
@@ -344,7 +350,9 @@ public class ElytraTargetClient implements ClientModInitializer {
 		} else {
 			if (other.isFallFlying() && !braking && !close) {
 				// a slow target gets a smaller lead, so the point does not jump around it
-				point = point.add(targetVelocity.scale(lead / Math.max(targetVelocity.length(), 0.5)));
+				// only a target flying away is led; one that turns towards the player is met head on
+				double away = targetVelocity.lengthSqr() > 1.0e-4 ? Math.max(0.0, targetVelocity.normalize().dot(line)) : 0.0;
+				point = point.add(targetVelocity.scale(lead * away / Math.max(targetVelocity.length(), 0.5)));
 			}
 			delta = point.subtract(eye);
 		}
